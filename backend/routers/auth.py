@@ -13,17 +13,21 @@ GET    /api/v1/auth/me
 DELETE /api/v1/auth/me                delete account + data
 """
 import logging
+import secrets
+import time
 from urllib.parse import urlencode
 
+import httpx
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 
 from backend.core.config import get_settings
 from backend.core.security import Principal, get_principal
-from backend.schemas.auth import (ExchangeRequest, OtpSent, OtpVerify, PhoneRequest,
+from backend.schemas.auth import (AdminLogin, GoogleToken, ExchangeRequest, OtpSent, OtpVerify, PhoneRequest,
                                   ProvidersResponse, TokenResponse, UserOut)
 from backend.services import auth_service as svc
-from database import auth_store
+from database import auth_store, db
+from backend.services.drift import drift
 
 logger = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
@@ -41,7 +45,7 @@ def _token_response(user: dict) -> TokenResponse:
 @router.get("/providers", response_model=ProvidersResponse)
 def providers():
     s = get_settings()
-    return ProvidersResponse(google=s.google_enabled, mobile=True, guest=s.allow_guest,
+    return ProvidersResponse(google=bool(s.google_client_id), google_client_id=s.google_client_id, mobile=True, guest=s.allow_guest,
                              sms_delivery="sms" if s.twilio_enabled else "console",
                              auth_required=s.auth_required)
 
@@ -148,3 +152,42 @@ def delete_me(p: Principal = Depends(get_principal)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not a user session.")
     auth_store.delete_user(p.user_id)
     return {"deleted": True}
+
+
+_fails: dict = {}
+
+
+@router.post("/admin", response_model=TokenResponse)
+def admin_login(body: AdminLogin, request: Request):
+    s, now = get_settings(), time.time()
+    key = body.email.lower()  # lock by account: cannot be dodged by changing IP
+    recent = [t for t in _fails.get(key, []) if now - t < 900]
+    if len(recent) >= 5:
+        raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
+    ok = bool(s.admin_password) and secrets.compare_digest(key.encode(), s.admin_email.lower().encode()) \
+        and secrets.compare_digest(body.password.encode(), s.admin_password.encode())
+    if not ok:
+        _fails[key] = recent + [now]
+        raise HTTPException(401, "Wrong email or password.")
+    return _token_response(auth_store.upsert_user("admin", key, "Admin", key))
+
+
+@router.post("/google", response_model=TokenResponse)
+def google_token(body: GoogleToken):
+    cid = get_settings().google_client_id
+    if not cid:
+        raise HTTPException(503, "Google sign-in is not configured.")
+    r = httpx.get("https://oauth2.googleapis.com/tokeninfo", params={"id_token": body.credential}, timeout=10)
+    d = r.json() if r.status_code == 200 else {}
+    if d.get("aud") != cid or str(d.get("email_verified")).lower() != "true":
+        raise HTTPException(401, "Google sign-in failed.")
+    return _token_response(auth_store.upsert_user("google", d["sub"], d.get("name", ""), d.get("email", "")))
+
+
+@router.get("/admin/summary")
+def admin_summary(p: Principal = Depends(get_principal)):
+    u = auth_store.get_user(p.user_id) if p.kind == "user" else None
+    if not u or u["provider"] != "admin":
+        raise HTTPException(403, "Admin only.")
+    return {"stats": db.stats(None), "feedback": db.list_feedback(50), "users": db.count_users(),
+            "drift": drift(db.recent_inputs(500))}

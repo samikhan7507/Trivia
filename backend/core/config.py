@@ -36,9 +36,12 @@ class Settings(BaseSettings):
 
     app_name: str = "Triavia"
     version: str = "2.2.0"
-    author: str = "Sami"
-    contact: str = "sami757007@gmail.com"
+    author: str = "Sami Khan"
+    contact: str = "samikhan57705@gmail.com"
     debug: bool = False
+    admin_email: str = ""
+    admin_password: str = ""
+    trust_proxy: bool = False       # true only behind a proxy such as Render
 
     # Security
     cors_origins: str = "*"          # comma-separated; set to your Streamlit URL in production

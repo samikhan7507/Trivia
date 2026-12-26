@@ -59,3 +59,13 @@ class ProvidersResponse(BaseModel):
     guest: bool
     sms_delivery: str
     auth_required: bool
+    google_client_id: str = ""
+
+
+class AdminLogin(BaseModel):
+    email: str = Field(..., max_length=200)
+    password: str = Field(..., max_length=200)
+
+
+class GoogleToken(BaseModel):
+    credential: str = Field(..., max_length=4096)

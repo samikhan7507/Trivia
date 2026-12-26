@@ -88,4 +88,6 @@ def stats(p: Principal = Depends(get_principal)):
 
 @router.delete("/history", summary="Delete your stored assessments")
 def clear_history(p: Principal = Depends(get_principal)):
+    if p.kind != "user":
+        raise HTTPException(403, "Sign in as a user to delete history.")
     return {"deleted": db.clear_assessments(p.scope_user_id)}

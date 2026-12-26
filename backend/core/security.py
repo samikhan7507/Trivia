@@ -98,7 +98,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if limit <= 0 or not path.startswith("/api/") or path.endswith("/health"):
             return await call_next(request)
         fwd = request.headers.get("x-forwarded-for", "")
-        ip = fwd.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+        ip = (fwd.split(",")[-1].strip() if get_settings().trust_proxy else "") or (request.client.host if request.client else "unknown")
         now = time.monotonic()
         q = self.hits[ip]
         while q and now - q[0] > 60:

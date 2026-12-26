@@ -5,6 +5,7 @@ Business-logic layer between the FastAPI router and the raw model.
 Loads artifacts once (singleton) and applies a clinical safety net on top of the ML output.
 """
 import logging
+from math import factorial
 import pickle
 from pathlib import Path
 from typing import List, Tuple
@@ -15,6 +16,7 @@ import pandas as pd
 from backend.core.config import ENCODER_PATH, MODEL_PATH, SCALER_PATH, TRIAGE_LEVELS
 from backend.schemas.patient import (Contribution, DerivedVitals, FeatureImportanceItem,
                                      PatientInput, TriagePrediction)
+from model.training.decision import decide
 from model.training.features import ALL_FEATURES, add_derived
 
 logger = logging.getLogger("uvicorn.error")
@@ -66,6 +68,13 @@ def safety_floor(raw: dict) -> Tuple[int, List[str]]:
         flag(2, f"Severe tachycardia ({raw['heart_rate']} bpm)")
     if raw["consciousness"] == "pain_response":
         flag(2, "Responds to pain only")
+    t = raw.get("temperature", 37.0)
+    if t < 32:
+        flag(3, f"Severe hypothermia ({t} °C)")
+    elif t < 35 or t >= 40:
+        flag(2, f"Dangerous temperature ({t} °C)")
+    if raw["systolic_bp"] >= 220 or raw.get("diastolic_bp", 0) >= 120:
+        flag(2, f"Very high blood pressure ({raw["systolic_bp"]}/{raw.get("diastolic_bp")} mmHg)")
     return level, why
 
 
@@ -76,6 +85,7 @@ class PredictorService:
         logger.info("Loading model artifacts …")
         bundle = _load(MODEL_PATH)
         self.model = bundle["model"]
+        self.threshold = bundle["threshold"]
         self.feat_names = bundle["feature_names"]
         self.preprocessor = _load(SCALER_PATH)
         self.label_encoder = _load(ENCODER_PATH)
@@ -87,40 +97,25 @@ class PredictorService:
             cls._instance = cls()
         return cls._instance
 
-    def _top_features(self, X: np.ndarray, top_n: int = 6) -> List[FeatureImportanceItem]:
-        local = self.model.feature_importances_ * np.abs(X[0])  # cheap local approximation
-        idx = np.argsort(local)[::-1][:top_n]
-        return [
-            FeatureImportanceItem(
-                feature=self.feat_names[i].replace("_", " ").title(),
-                importance=round(float(local[i]), 5), rank=r + 1)
-            for r, i in enumerate(idx)
-        ]
-
     def explain(self, raw: dict, target: int, top_n: int = 6) -> List[Contribution]:
-        """
-        What-if explanation: for every input, set ONLY that value to a normal baseline and see how the
-        model's probability for `target` changes. effect = P(actual) − P(value normalised).
-        """
-        rows = [raw]
-        for field, base in BASELINE.items():
-            alt = {**raw, field: base}
-            alt["diastolic_bp"] = min(alt["diastolic_bp"], alt["systolic_bp"] - 5)  # stay physiological
-            rows.append(alt)
-        df = add_derived(pd.DataFrame(rows))
-        proba = self.model.predict_proba(self.preprocessor.transform(df[ALL_FEATURES]))
-        col = [int(c) for c in self.model.classes_].index(target)
-        actual = proba[0, col]
+        """Exact Shapley values over the 11 inputs against one normal baseline patient."""
+        keys = list(BASELINE)
+        n = len(keys)
+        masks = (np.arange(2 ** n)[:, None] >> np.arange(n)) & 1
+        rows = pd.DataFrame({k: np.where(masks[:, i] == 1, raw[k], BASELINE[k]) for i, k in enumerate(keys)})
+        proba = self.model.predict_proba(self.preprocessor.transform(add_derived(rows)[ALL_FEATURES]))
+        v = proba[:, target:].sum(axis=1)          # probability of this level or worse
+        size = masks.sum(axis=1)
         items = []
-        for (field, _), p_alt in zip(BASELINE.items(), proba[1:, col]):
-            effect = float(actual - p_alt)
-            if abs(effect) < 0.005:
-                continue
-            name, fmt = FIELD_LABELS[field]
-            val = raw[field]
-            val = str(val).replace("_", " ") if isinstance(val, str) else val
-            items.append(Contribution(feature=name, value=fmt.format(val), effect=round(effect, 4),
-                                      direction="raises" if effect > 0 else "lowers"))
+        for i, k in enumerate(keys):
+            without = np.where(masks[:, i] == 0)[0]
+            w = np.array([factorial(int(c)) * factorial(n - int(c) - 1) for c in size[without]]) / factorial(n)
+            effect = float(np.sum(w * (v[without + (1 << i)] - v[without])))
+            if abs(effect) >= 0.005:
+                name, fmt = FIELD_LABELS[k]
+                val = raw[k].replace("_", " ") if isinstance(raw[k], str) else raw[k]
+                items.append(Contribution(feature=name, value=fmt.format(val), effect=round(effect, 4),
+                                          direction="raises" if effect > 0 else "lowers"))
         return sorted(items, key=lambda c: abs(c.effect), reverse=True)[:top_n]
 
     def predict(self, patient: PatientInput) -> TriagePrediction:
@@ -131,7 +126,7 @@ class PredictorService:
         X = self.preprocessor.transform(df[ALL_FEATURES])
         proba = self.model.predict_proba(X)[0]
         classes = [int(c) for c in self.model.classes_]
-        pred = classes[int(np.argmax(proba))]
+        pred = int(decide(proba[None, :], self.threshold)[0])
         p_by_class = {c: float(p) for c, p in zip(classes, proba)}
 
         model_top = pred  # the level the model itself favoured (before any safety escalation)
@@ -154,8 +149,8 @@ class PredictorService:
                 shock_index=float(row["shock_index"]), map_mmhg=float(row["map_mmhg"]),
                 pulse_pressure=int(row["pulse_pressure"]), fever=bool(row["fever_flag"]),
                 hypoxia=bool(row["hypoxia_flag"]), tachycardia=bool(row["tachycardia_flag"])),
-            top_features=self._top_features(X),
-            explanation=self.explain(raw, model_top),
+            top_features=[],
+            explanation=self.explain(raw, max(model_top, 1)),
             safety_override=override,
             override_reasons=reasons if override else [],
         )

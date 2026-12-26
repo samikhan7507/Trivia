@@ -42,7 +42,7 @@ class ChiefComplaint(str, Enum):
 
 # ── Request ────────────────────────────────────────────────────────────────────
 class PatientInput(BaseModel):
-    age: int = Field(..., ge=1, le=120, description="Patient age in years")
+    age: int = Field(..., ge=18, le=120, description="Patient age in years")
     heart_rate: int = Field(..., ge=20, le=300, description="Heart rate (bpm)")
     systolic_bp: int = Field(..., ge=40, le=260, description="Systolic blood pressure (mmHg)")
     diastolic_bp: int = Field(..., ge=20, le=160, description="Diastolic blood pressure (mmHg)")

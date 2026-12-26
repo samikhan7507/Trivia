@@ -176,3 +176,14 @@ def list_feedback(limit: int = 100) -> List[Dict[str, Any]]:
     with connect() as c:
         return c.execute("SELECT id, created_at, user_id, rating, message, contact FROM feedback "
                          "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+
+def count_users() -> int:
+    with connect() as c:
+        return int(c.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"])
+
+
+def recent_inputs(limit: int = 500) -> List[Dict[str, Any]]:
+    with connect() as c:
+        rows = c.execute("SELECT inputs_json FROM assessments ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [json.loads(r["inputs_json"]) for r in rows]

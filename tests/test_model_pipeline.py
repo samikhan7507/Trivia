@@ -65,7 +65,7 @@ def test_training_works_from_a_fresh_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "ASSETS_DIR", tmp_path / "assets")
     from model.train import train
     metrics = train(300, 10, 2, make_plots=False, verbose=False)
-    assert metrics["accuracy"] > 0.5
+    assert metrics["macro_f1"] > 0.3
     assert (tmp_path / "data" / "processed" / "triage_processed.csv").exists()
     assert (tmp_path / "model" / "artifacts" / "triage_model.pkl").exists()
     assert (tmp_path / "assets" / "metrics.json").exists()

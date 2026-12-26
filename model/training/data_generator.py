@@ -1,79 +1,39 @@
-"""
-model/training/data_generator.py
-Generates a realistic, class-imbalanced synthetic triage dataset.
-Replace with a real dataset (MIMIC-III, eICU) for production.
-"""
-
+"""Synthetic adult patients. Vitals come from hidden illness severities; the label is a noisy clinical
+point score, so classes overlap. Still synthetic: replace with real data via `train.py --data`."""
 import numpy as np
 import pandas as pd
-from model.training.config import RAW_DATA_PATH
 
-CHIEF_COMPLAINTS = [
-    "chest_pain","shortness_of_breath","abdominal_pain","headache","fever",
-    "trauma","dizziness","syncope","palpitations","back_pain",
-    "nausea_vomiting","laceration","fracture","allergic_reaction","altered_mental_status",
-]
-ARRIVAL_MODES = ["ambulance","walk_in","police","helicopter"]
-CONSCIOUSNESS  = ["alert","verbal","pain_response","unresponsive"]
-
-_DISTS = {
-    # cls → (age, hr, sbp, dbp, temp, rr, spo2, pain)
-    0: dict(age=(45,20), hr=(80,12), sbp=(120,10), dbp=(78,8),
-            temp=(37.0,.4), rr=(16,2), spo2=(98,1), pain=(2,1.5)),
-    1: dict(age=(52,18), hr=(92,15), sbp=(130,15), dbp=(82,10),
-            temp=(37.8,.6), rr=(19,3), spo2=(96,2), pain=(5,2)),
-    2: dict(age=(58,20), hr=(110,20), sbp=(150,20), dbp=(90,12),
-            temp=(38.5,.8), rr=(24,4), spo2=(93,3), pain=(7,2)),
-    3: dict(age=(62,22), hr=(135,25), sbp=(90,25), dbp=(60,15),
-            temp=(39.2,1.0), rr=(30,6), spo2=(88,4), pain=(9,1)),
-}
-
-_CC_WEIGHTS = {
-    3:[.3,.2,.1,.05,.05,.1,.05,.05,.02,.02,.01,.01,.01,.02,.01],
-    2:[.15,.15,.1,.08,.05,.12,.08,.07,.05,.04,.03,.03,.03,.02,.0],
-    1:[.05,.05,.15,.1,.12,.05,.1,.05,.08,.1,.05,.02,.03,.02,.03],
-    0:[.02,.02,.1,.12,.18,.03,.1,.02,.05,.15,.1,.05,.04,.01,.01],
-}
-_CON_WEIGHTS = {3:[.1,.2,.3,.4],2:[.3,.4,.2,.1],1:[.7,.25,.04,.01],0:[.95,.04,.01,.0]}
+CC = ["chest_pain","shortness_of_breath","abdominal_pain","headache","fever","trauma","dizziness","syncope",
+      "palpitations","back_pain","nausea_vomiting","laceration","fracture","allergic_reaction","altered_mental_status"]
+RISK = {"chest_pain":1.5,"shortness_of_breath":1.5,"altered_mental_status":1.5,"syncope":1,"trauma":.5,"allergic_reaction":.5}
 
 
 def generate_dataset(n: int = 6000, seed: int = 42) -> pd.DataFrame:
-    # Seeded here (not at import time) so importing this module has no side effects.
-    np.random.seed(seed)
-    props = {0:.35, 1:.30, 2:.25, 3:.10}
-    parts = []
-    for cls, p in props.items():
-        k = int(n * p)
-        d = _DISTS[cls]
-        w = np.array(_CC_WEIGHTS[cls]); w /= w.sum()
-        am_w = [.4,.45,.05,.1] if cls >= 2 else [.1,.8,.05,.05]
-        df = pd.DataFrame({
-            "age":               np.clip(np.random.normal(d["age"][0],   d["age"][1],   k).astype(int),1,100),
-            "heart_rate":        np.clip(np.random.normal(d["hr"][0],    d["hr"][1],    k).astype(int),30,220),
-            "systolic_bp":       np.clip(np.random.normal(d["sbp"][0],   d["sbp"][1],   k).astype(int),50,240),
-            "diastolic_bp":      np.clip(np.random.normal(d["dbp"][0],   d["dbp"][1],   k).astype(int),30,140),
-            "temperature":       np.clip(np.round(np.random.normal(d["temp"][0],d["temp"][1],k),1),35.0,41.5),
-            "respiratory_rate":  np.clip(np.random.normal(d["rr"][0],    d["rr"][1],    k).astype(int),8,50),
-            "oxygen_saturation": np.clip(np.random.normal(d["spo2"][0],  d["spo2"][1],  k).astype(int),70,100),
-            "pain_scale":        np.clip(np.random.normal(d["pain"][0],  d["pain"][1],  k).astype(int),0,10),
-            "chief_complaint":   np.random.choice(CHIEF_COMPLAINTS, k, p=w),
-            "arrival_mode":      np.random.choice(ARRIVAL_MODES, k, p=am_w),
-            "consciousness":     np.random.choice(CONSCIOUSNESS, k, p=_CON_WEIGHTS[cls]),
-            "triage_level":      cls,
-        })
-        parts.append(df)
-
-    out = pd.concat(parts, ignore_index=True).sample(frac=1, random_state=seed).reset_index(drop=True)
-    # Physiological consistency: diastolic must stay below systolic (the API enforces the same rule).
-    out["diastolic_bp"] = np.minimum(out["diastolic_bp"], out["systolic_bp"] - 10)
-    for col in ["temperature","diastolic_bp","pain_scale"]:
-        out.loc[np.random.rand(len(out)) < .03, col] = np.nan   # simulate missing values
-    return out
-
-
-if __name__ == "__main__":
-    RAW_DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
-    df = generate_dataset()
-    df.to_csv(RAW_DATA_PATH, index=False)
-    print(f"Saved {len(df)} rows → {RAW_DATA_PATH}")
-    print(df["triage_level"].value_counts().sort_index())
+    r = np.random.default_rng(seed)
+    sev = lambda: r.beta(.5, 3.5, n)          # most people are fine, a few are very sick
+    resp, circ, infx, neuro = sev(), sev(), sev(), sev()
+    N = lambda m, s: r.normal(m, s, n)
+    d = pd.DataFrame({
+        "age": r.integers(18, 95, n),
+        "heart_rate": np.clip(N(78,11)+60*circ+25*infx, 30, 220).round(),
+        "systolic_bp": np.clip(N(124,15)-55*circ+r.choice([0,70],n,p=[.97,.03]), 55, 240).round(),
+        "temperature": np.clip(N(36.8,.4)+3*infx-r.choice([0,3],n,p=[.98,.02]), 35, 41.5).round(1),
+        "respiratory_rate": np.clip(N(16,2.5)+20*resp+6*infx, 8, 50).round(),
+        "oxygen_saturation": np.clip(N(98,1.2)-20*resp, 70, 100).round(),
+        "pain_scale": np.clip(N(3,2.5), 0, 10).round(),
+        "chief_complaint": r.choice(CC, n),
+    })
+    d["diastolic_bp"] = np.minimum((d.systolic_bp*N(.64,.05)).round(), d.systolic_bp-10)
+    d["consciousness"] = np.select([neuro>.75, neuro>.6, neuro>.42], ["unresponsive","pain_response","verbal"], "alert")
+    d["arrival_mode"] = np.where(r.random(n) < .1+(resp+circ+neuro)/3, "ambulance", "walk_in")
+    d.loc[r.random(n)<.02, "arrival_mode"] = "police"
+    d.loc[r.random(n)<.02, "arrival_mode"] = "helicopter"
+    s = (2*(d.oxygen_saturation<94)+3*(d.oxygen_saturation<88)+2*(d.systolic_bp<95)+3*(d.systolic_bp<80)
+         +2*(d.systolic_bp>200)+1*(d.heart_rate>105)+2*(d.heart_rate>130)+1*(d.respiratory_rate>21)
+         +2*(d.respiratory_rate>28)+1*(d.temperature>38.3)+2*((d.temperature>40)|(d.temperature<35.3))
+         +d.consciousness.map({"alert":0,"verbal":2,"pain_response":5,"unresponsive":8})
+         +d.chief_complaint.map(RISK).fillna(0)+1*(d.age>70)+1*(d.pain_scale>6)) + N(0,.7)
+    d["triage_level"] = np.digitize(s, [1.6, 4, 7.5])
+    for c in ["temperature","diastolic_bp","pain_scale"]:
+        d.loc[r.random(n)<.03, c] = np.nan
+    return d
