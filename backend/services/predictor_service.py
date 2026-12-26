@@ -74,7 +74,7 @@ def safety_floor(raw: dict) -> Tuple[int, List[str]]:
     elif t < 35 or t >= 40:
         flag(2, f"Dangerous temperature ({t} °C)")
     if raw["systolic_bp"] >= 220 or raw.get("diastolic_bp", 0) >= 120:
-        flag(2, f"Very high blood pressure ({raw["systolic_bp"]}/{raw.get("diastolic_bp")} mmHg)")
+        flag(2, f"Very high blood pressure ({raw['systolic_bp']}/{raw.get('diastolic_bp')} mmHg)")
     return level, why
 
 
